@@ -332,7 +332,7 @@ bool WirelessGamingReceiver::QueueRead(int index)
     
     data->index = index;
 //    data->buffer = connections[index].bufferIn;
-    data->buffer = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut, GetMaxPacketSize(connections[index].controllerIn));
+    data->buffer = connections[index].controller->createIOBuffer(kIODirectionIn, GetMaxPacketSize(connections[index].controllerIn));
     if (data->buffer == nullptr)
     {
         IOFree(data, sizeof(WGRREAD));
@@ -420,7 +420,7 @@ bool WirelessGamingReceiver::QueueWrite(int index, const void* bytes, UInt32 len
     IOLog("Sent data (%d, %d bytes): %s\n", index, length, s);
 #endif
 
-    outBuffer = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut, length);
+    outBuffer = connections[index].controller->createIOBuffer(kIODirectionOut, length);
     if (outBuffer == nullptr)
     {
         // IOLog("send - unable to allocate buffer\n");
