@@ -72,6 +72,12 @@ private:
     IOUSBHostDevice* device;
     WIRELESS_CONNECTION connections[WIRELESS_CONNECTIONS];
     int connectionCount;
+    // Admission check only. Does not drain operations already in progress.
+    unsigned int closing;
+    bool isClosingUSB() const
+    {
+        return __atomic_load_n(&closing, __ATOMIC_ACQUIRE) != 0;
+    }
 
     void InstantiateService(int index);
 

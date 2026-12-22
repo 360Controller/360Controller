@@ -54,6 +54,7 @@ static UInt32 GetMaxPacketSize(IOUSBHostPipe* pipe)
 // Start device
 bool WirelessGamingReceiver::start(IOService* provider)
 {
+    __atomic_store_n(&closing, 0u, __ATOMIC_RELEASE);
     const ConfigurationDescriptor* cd = nullptr;
     const InterfaceDescriptor* intf = nullptr;
     const EndpointDescriptor* pipe = nullptr;
@@ -277,6 +278,7 @@ fail:
 // Stop the device
 void WirelessGamingReceiver::stop(IOService* provider)
 {
+    IOLog("WGR-v3: stop\n");
     ReleaseAll();
     IOService::stop(provider);
 }
@@ -284,6 +286,7 @@ void WirelessGamingReceiver::stop(IOService* provider)
 // Handle termination
 bool WirelessGamingReceiver::didTerminate(IOService* provider, IOOptionBits options, bool* defer)
 {
+    IOLog("WGR-v3: didTerminate\n");
     // release all objects used and close the device
     ReleaseAll();
     return IOService::didTerminate(provider, options, defer);
@@ -320,6 +323,8 @@ IOReturn WirelessGamingReceiver::message(UInt32 type, IOService* provider, void*
 // Queue a read on a controller
 bool WirelessGamingReceiver::QueueRead(int index)
 {
+    if (isClosingUSB() || index < 0 || index >= connectionCount ||
+        index >= WIRELESS_CONNECTIONS) return false;
     IOUSBHostCompletion complete = {};
     IOReturn err = kIOReturnError;
     WGRREAD* data = (WGRREAD*)IOMalloc(sizeof(WGRREAD));
@@ -362,6 +367,12 @@ bool WirelessGamingReceiver::QueueRead(int index)
 void WirelessGamingReceiver::ReadComplete(void* parameter, IOReturn status, UInt32 gotBytesCount)
 {
     WGRREAD* data = (WGRREAD*)parameter;
+    if (isClosingUSB())
+    {
+        data->buffer->release();
+        IOFree(data, sizeof(WGRREAD));
+        return;
+    }
     bool reread = true;
 
     switch (status)
@@ -394,7 +405,7 @@ void WirelessGamingReceiver::ReadComplete(void* parameter, IOReturn status, UInt
     data->buffer->release();
     IOFree(data, sizeof(WGRREAD));
 
-    if (reread)
+    if (reread && !isClosingUSB())
     {
         QueueRead(newIndex);
     }
@@ -403,6 +414,8 @@ void WirelessGamingReceiver::ReadComplete(void* parameter, IOReturn status, UInt
 // Queue an asynchronous write on a controller
 bool WirelessGamingReceiver::QueueWrite(int index, const void* bytes, UInt32 length)
 {
+    if (isClosingUSB() || index < 0 || index >= connectionCount ||
+        index >= WIRELESS_CONNECTIONS) return false;
     IOBufferMemoryDescriptor* outBuffer = nullptr;
     IOUSBHostCompletion complete = {};
     IOReturn err = kIOReturnError;
@@ -439,6 +452,7 @@ bool WirelessGamingReceiver::QueueWrite(int index, const void* bytes, UInt32 len
     }
     else
     {
+        outBuffer->release();
         // IOLog("send - failed to start (0x%.8x)\n",err);
         return false;
     }
@@ -458,6 +472,12 @@ void WirelessGamingReceiver::WriteComplete(void* parameter, IOReturn status, UIn
 // Release any allocated objects
 void WirelessGamingReceiver::ReleaseAll(void)
 {
+    if (__atomic_exchange_n(&closing, 1u, __ATOMIC_ACQ_REL))
+    {
+        IOLog("WGR-v3: repeated ReleaseAll\n");
+        return;
+    }
+    IOLog("WGR-v3: begin shutdown\n");
     for (int i = 0; i < connectionCount; i++)
     {
         if (connections[i].service != nullptr)
@@ -513,6 +533,7 @@ void WirelessGamingReceiver::ReleaseAll(void)
         device->close(this);
         device = nullptr;
     }
+    IOLog("WGR-v3: end ReleaseAll\n");
 }
 
 // Static wrapper for read notifications
@@ -537,6 +558,7 @@ void WirelessGamingReceiver::_WriteComplete(void* target, void* parameter, IORet
 // Processes a message for a controller
 void WirelessGamingReceiver::ProcessMessage(int index, const unsigned char* data, int length)
 {
+    if (data == nullptr || length < 2) return;
 #ifdef PROTOCOL_DEBUG
     char s[1024];
     int i;
@@ -611,6 +633,7 @@ void WirelessGamingReceiver::ProcessMessage(int index, const unsigned char* data
 
     // Add anything else to the queue
     IOMemoryDescriptor* copy = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut, length);
+    if (copy == nullptr) return;
     copy->writeBytes(0, data, length);
     connections[index].inputArray->setObject(copy);
     if (connections[index].service == nullptr)
