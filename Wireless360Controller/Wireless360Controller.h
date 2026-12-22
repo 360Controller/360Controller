@@ -33,6 +33,7 @@ public:
 
     void SetRumbleMotors(unsigned char large, unsigned char small);
 
+    IOReturn getReport(IOMemoryDescriptor* report, IOHIDReportType reportType, IOOptionBits options) override;
     IOReturn setReport(IOMemoryDescriptor* report, IOHIDReportType reportType, IOOptionBits options) override;
     IOReturn newReportDescriptor(IOMemoryDescriptor** descriptor) const override;
 
@@ -63,6 +64,9 @@ protected:
     bool noMapping = true;
 
 private:
+    bool dualSenseCompatibility;
+    UInt8 dsSequence;
+    UInt32 dsTimestamp;
     void normalizeAxis(SInt16& axis, short deadzone);
     void fiddleReport(unsigned char* data, int length);
     void remapButtons(void* buffer);

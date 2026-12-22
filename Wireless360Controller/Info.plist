@@ -35,6 +35,8 @@
 			</dict>
 			<key>IOClass</key>
 			<string>Wireless360Controller</string>
+			<key>DualSenseCompatibility</key>
+			<false/>
 			<key>IOKitDebug</key>
 			<integer>65536</integer>
 			<key>IOProviderClass</key>
