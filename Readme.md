@@ -108,6 +108,11 @@ The Xbox One controller works with macOS automatically when connected over Bluet
 The Xbox One adaptive controller can connect to your macOS machine through either a Bluetooth or wired connection. In Bluetooth mode, it is not controlled by the driver in any way, and will not show up in the "Xbox 360 Controllers" preference pane. If you are having issues with a wired connection, where the preference pane is recognizing your controller, but isn't recieving inputs, please connect it to a PC or VM running Windows in order to recieve a crucial firmware update. This update may also be possible through an Xbox One console.
 
 ## Developer Info
+
+For experimental wireless Xbox 360 driver development on modern
+macOS, see [Experimental modern macOS documentation](docs/EXPERIMENTAL-MODERN-MACOS.md).
+This does not imply official support for modern macOS releases.
+
 Drivers inherently modify the core operating system kernel. Using the driver as a developer can lead to dangerous kernel panics that can cause data loss or other permanent damage to your computer. Be very careful about how you use this information. We are not responsible for anything this driver does to your computer, or any loss it may incur. Normal users will never have to worry about the developer section of this README.
 
 ### Supporting
