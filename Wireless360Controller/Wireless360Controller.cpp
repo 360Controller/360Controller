@@ -25,6 +25,7 @@
 #include "../WirelessGamingReceiver/WirelessDevice.h"
 #include "../360Controller/ControlStruct.h"
 #include "../360Controller/xbox360hid.h"
+#include "DualSenseReportDescriptor.h"
 
 #define kDriverSettingKey "DeviceData"
 
@@ -48,6 +49,16 @@ static inline Xbox360_SShort getAbsolute(Xbox360_SShort value)
 bool Wireless360Controller::init(OSDictionary* propTable)
 {
     bool res = super::init(propTable);
+    if (!res) return false;
+    const OSBoolean* profile = OSDynamicCast(OSBoolean, getProperty("DualSenseCompatibility"));
+    dualSenseCompatibility = profile && profile->getValue();
+    dsSequence = 0;
+    dsTimestamp = 0;
+    if (dualSenseCompatibility) {
+        swapSticks = false;
+        deadOffLeft = deadOffRight = false;
+        rumbleType = 0;
+    }
     kprintf("Wireless360Controller - init - %d\n", res);
 
     // Default settings
@@ -297,6 +308,7 @@ void Wireless360Controller::remapAxes(void* buffer)
 
 void Wireless360Controller::receivedHIDupdate(unsigned char* data, int length)
 {
+    if (dualSenseCompatibility && (!data || length < 14 || length > 25)) return;
     fiddleReport(data, length);
     if (!noMapping)
     {
@@ -306,7 +318,40 @@ void Wireless360Controller::receivedHIDupdate(unsigned char* data, int length)
     {
         remapAxes(data);
     }
-    super::receivedHIDupdate(data, length);
+    if (!dualSenseCompatibility) {
+        super::receivedHIDupdate(data, length);
+        return;
+    }
+    const XBOX360_IN_REPORT* x = reinterpret_cast<const XBOX360_IN_REPORT*>(data);
+    const UInt16 b = x->buttons;
+    UInt8 r[64] = {};
+    r[0] = 1;
+    r[1] = (static_cast<int>(x->left.x) + 32768) / 256;
+    r[2] = (static_cast<int>(x->left.y) + 32768) / 256;
+    r[3] = (static_cast<int>(x->right.x) + 32768) / 256;
+    r[4] = (static_cast<int>(x->right.y) + 32768) / 256;
+    r[5] = x->trigL; r[6] = x->trigR; r[7] = dsSequence++;
+    // Raw wireless packet bit positions, not ButtonBits.
+    const int dx = !!(b & 8) - !!(b & 4);
+    const int dy = !!(b & 2) - !!(b & 1);
+    const UInt8 hats[3][3] = {{7,0,1},{6,8,2},{5,4,3}};
+    r[8] = hats[dy+1][dx+1];
+    if (b & 0x4000) r[8] |= 0x10;
+    if (b & 0x1000) r[8] |= 0x20;
+    if (b & 0x2000) r[8] |= 0x40;
+    if (b & 0x8000) r[8] |= 0x80;
+    if (b & 0x100) r[9] |= 1;
+    if (b & 0x200) r[9] |= 2;
+    if (x->trigL > 30) r[9] |= 4;
+    if (x->trigR > 30) r[9] |= 8;
+    if (b & 0x20) r[9] |= 0x10;
+    if (b & 0x10) r[9] |= 0x20;
+    if (b & 0x40) r[9] |= 0x40;
+    if (b & 0x80) r[9] |= 0x80;
+    if (b & 0x400) r[10] |= 1;
+    dsTimestamp += 1000;
+    for (unsigned i=0;i<4;++i) r[12+i] = dsTimestamp >> (8*i);
+    super::receivedHIDupdate(r, sizeof(r));
 }
 
 void Wireless360Controller::SetRumbleMotors(unsigned char large, unsigned char small)
@@ -322,6 +367,16 @@ void Wireless360Controller::SetRumbleMotors(unsigned char large, unsigned char s
 
 IOReturn Wireless360Controller::setReport(IOMemoryDescriptor* report, IOHIDReportType reportType, IOOptionBits options)
 {
+    if (dualSenseCompatibility) {
+        // Report ID 2 must never reach the Xbox power-off handler.
+        if (!report) return kIOReturnBadArgument;
+        if (reportType == kIOHIDReportTypeOutput) {
+            UInt8 bytes[5] = {};
+            if (report->readBytes(0, bytes, sizeof(bytes)) == sizeof(bytes) && bytes[0] == 2)
+                SetRumbleMotors(bytes[4], bytes[3]);
+        }
+        return kIOReturnSuccess;
+    }
     char data[2] = {};
 
     // IOLog("setReport(%p, %d, %d)\n", report, reportType, options);
@@ -347,16 +402,33 @@ IOReturn Wireless360Controller::setReport(IOMemoryDescriptor* report, IOHIDRepor
     return super::setReport(report, reportType, options);
 }
 
+IOReturn Wireless360Controller::getReport(IOMemoryDescriptor* report, IOHIDReportType reportType, IOOptionBits options)
+{
+    if (!dualSenseCompatibility) return super::getReport(report, reportType, options);
+    if (!report || reportType != kIOHIDReportTypeFeature) return kIOReturnUnsupported;
+    UInt8 bytes[64] = {};
+    const IOByteCount n = report->getLength();
+    if (!n || n > sizeof(bytes)) return kIOReturnBadArgument;
+    bytes[0] = options & 0xff;
+    // Experimental synthetic response; not a unique device identifier.
+    if (bytes[0] == 9 && n >= 7) {
+        bytes[2]=0x11; bytes[3]=0x22; bytes[4]=0x33; bytes[5]=0x44; bytes[6]=0x55;
+    }
+    return report->writeBytes(0, bytes, n) == n ? kIOReturnSuccess : kIOReturnError;
+}
+
 IOReturn Wireless360Controller::newReportDescriptor(IOMemoryDescriptor** descriptor) const
 {
-    IOBufferMemoryDescriptor* buffer = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut, sizeof(ReportDescriptor));
+    const unsigned char* bytes = dualSenseCompatibility ? kDSDesc : ReportDescriptor;
+    const IOByteCount size = dualSenseCompatibility ? sizeof(kDSDesc) : sizeof(ReportDescriptor);
+    IOBufferMemoryDescriptor* buffer = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut, size);
 
     if (buffer == nullptr)
     {
         return kIOReturnNoResources;
     }
     
-    buffer->writeBytes(0, ReportDescriptor, sizeof(ReportDescriptor));
+    buffer->writeBytes(0, bytes, size);
     *descriptor = buffer;
     
     return kIOReturnSuccess;
@@ -384,7 +456,7 @@ IOReturn Wireless360Controller::setProperties(OSObject* properties)
 
 OSString* Wireless360Controller::newManufacturerString() const
 {
-    return OSString::withCString("Microsoft");
+    return OSString::withCString(dualSenseCompatibility ? "Sony Interactive Entertainment" : "Microsoft");
 }
 
 OSNumber* Wireless360Controller::newPrimaryUsageNumber() const
@@ -401,20 +473,20 @@ OSNumber* Wireless360Controller::newPrimaryUsagePageNumber() const
 
 OSNumber* Wireless360Controller::newProductIDNumber() const
 {
-    return OSNumber::withNumber((unsigned long long)0x28e, 16);
+    return OSNumber::withNumber((unsigned long long)(dualSenseCompatibility ? 0x0ce6 : 0x28e), 16);
 }
 
 OSString* Wireless360Controller::newProductString() const
 {
-    return OSString::withCString("Wireless 360 Controller");
+    return OSString::withCString(dualSenseCompatibility ? "DualSense Wireless Controller" : "Wireless 360 Controller");
 }
 
 OSString* Wireless360Controller::newTransportString() const
 {
-    return OSString::withCString("Wireless");
+    return OSString::withCString(dualSenseCompatibility ? "USB" : "Wireless");
 }
 
 OSNumber* Wireless360Controller::newVendorIDNumber() const
 {
-    return OSNumber::withNumber((unsigned long long)0x45e, 16);
+    return OSNumber::withNumber((unsigned long long)(dualSenseCompatibility ? 0x054c : 0x45e), 16);
 }
